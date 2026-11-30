@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Delivery Board</title>
+
+  <!-- Supabase's JavaScript library, loaded from a CDN (no install needed) -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 40px auto; padding: 0 16px; color: #222; }
+    h1 { margin-bottom: 4px; }
+    .live { font-size: 14px; color: #888; margin-bottom: 24px; }
+    .live.on { color: #1a7f37; }
+
+    form { display: flex; gap: 8px; margin-bottom: 24px; flex-wrap: wrap; }
+    input { padding: 8px; border: 1px solid #ccc; border-radius: 6px; font-size: 15px; }
+    button { padding: 8px 14px; border: none; border-radius: 6px; background: #222; color: #fff; font-size: 15px; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: default; }
+
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid #eee; font-size: 15px; }
+    th { font-size: 13px; color: #666; text-transform: uppercase; }
+
+    .status { padding: 3px 10px; border-radius: 12px; font-size: 13px; white-space: nowrap; }
+    .pending      { background: #fff4d6; color: #8a6100; }
+    .on-the-way   { background: #dcecff; color: #0b5cad; }
+    .delivered    { background: #ddf5e3; color: #1a7f37; }
+
+    .minutes-input { width: 70px; }
+    .error { color: #c00; margin-bottom: 16px; }
+  </style>
+</head>
+<body>
+  <h1>Delivery Board</h1>
+  <div id="live" class="live">Connecting…</div>
+  <div id="error" class="error"></div>
+
+  <!-- Form to add a new delivery -->
+  <form id="add-form">
+    <input id="name" placeholder="Customer name" required />
+    <input id="distance" type="number" step="0.1" min="0" placeholder="Distance (km)" required />
+    <button type="submit">Add delivery</button>
+  </form>
+
+  <!-- The list of deliveries gets drawn into this table -->
+  <table>
+    <thead>
+      <tr><th>Customer</th><th>Distance</th><th>Minutes</th><th>Status</th><th>Created</th><th></th></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+
+  <script>
+    const SUPABASE_URL = 'https://aqeqjumuqqfnelpwjvbo.supabase.co';
+    const SUPABASE_ANON_KEY = 'sb_publishable_Z6ManF9RYfhYNR65OzQeLg_hIEKr6hs';
+
+    const db = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    // The order a delivery moves through. "next status" = the one after it.
+    const STATUSES = ['pending', 'on the way', 'delivered'];
+
+    const rowsEl = document.getElementById('rows');
+    const errorEl = document.getElementById('error');
+
+    function showError(err) {
+      errorEl.textContent = err ? 'Error: ' + err.message : '';
+    }
+
+    // ---------------------------------------------------------------
+    // 2. LOAD AND SHOW ALL DELIVERIES (newest first)
+    // ---------------------------------------------------------------
+    async function loadDeliveries() {
+      const { data, error } = await db
+        .from('deliveries')
+        .select('*')
+        .order('created_at', { ascending: false });
+
+      if (error) return showError(error);
+      showError(null);
+      render(data);
+    }
+
+    function render(deliveries) {
+      rowsEl.innerHTML = '';
+
+      for (const d of deliveries) {
+        const tr = document.createElement('tr');
+
+        // textContent (not innerHTML) so a customer name can never inject HTML into the page
+        addCell(tr, d.customer_name);
+        addCell(tr, d.distance_km + ' km');
+        addCell(tr, d.minutes_taken ?? '—');
+
+        const statusCell = document.createElement('td');
+        const badge = document.createElement('span');
+        badge.className = 'status ' + d.status.replaceAll(' ', '-');
+        badge.textContent = d.status;
+        statusCell.appendChild(badge);
+        tr.appendChild(statusCell);
+
+        addCell(tr, new Date(d.created_at).toLocaleString());
+
+        // Action column: a button to move to the next status
+        const actionCell = document.createElement('td');
+        const next = STATUSES[STATUSES.indexOf(d.status) + 1];
+
+        if (next) {
+          // Moving to "delivered" also needs the minutes taken
+          let minutesInput = null;
+          if (next === 'delivered') {
+            minutesInput = document.createElement('input');
+            minutesInput.type = 'number';
+            minutesInput.min = '0';
+            minutesInput.placeholder = 'mins';
+            minutesInput.className = 'minutes-input';
+            actionCell.appendChild(minutesInput);
+            actionCell.append(' ');
+          }
+
+          const btn = document.createElement('button');
+          btn.textContent = '→ ' + next;
+          btn.onclick = () => advance(d.id, next, minutesInput, btn);
+          actionCell.appendChild(btn);
+        }
+        tr.appendChild(actionCell);
+
+        rowsEl.appendChild(tr);
+      }
+    }
+
+    function addCell(tr, text) {
+      const td = document.createElement('td');
+      td.textContent = text;
+      tr.appendChild(td);
+    }
+
+    // ---------------------------------------------------------------
+    // 3. ADD A DELIVERY
+    // ---------------------------------------------------------------
+    document.getElementById('add-form').addEventListener('submit', async (e) => {
+      e.preventDefault(); // stop the browser reloading the page
+
+      const name = document.getElementById('name').value.trim();
+      const distance = parseFloat(document.getElementById('distance').value);
+
+      // status and created_at fill themselves in from the table defaults
+      const { error } = await db
+        .from('deliveries')
+        .insert({ customer_name: name, distance_km: distance });
+
+      if (error) return showError(error);
+      e.target.reset();
+      // No need to reload here: the realtime listener below will see the new row.
+    });
+
+    // ---------------------------------------------------------------
+    // 4. MOVE A DELIVERY TO ITS NEXT STATUS
+    // ---------------------------------------------------------------
+    async function advance(id, nextStatus, minutesInput, btn) {
+      const changes = { status: nextStatus };
+
+      if (nextStatus === 'delivered') {
+        const mins = parseInt(minutesInput.value, 10);
+        if (isNaN(mins) || mins < 0) {
+          minutesInput.focus();
+          return showError({ message: 'Enter the minutes taken before marking as delivered.' });
+        }
+        changes.minutes_taken = mins;
+      }
+
+      btn.disabled = true;
+      const { error } = await db.from('deliveries').update(changes).eq('id', id);
+      if (error) {
+        btn.disabled = false;
+        return showError(error);
+      }
+    }
+
+    // ---------------------------------------------------------------
+    // 5. LIVE SYNC
+    // Subscribe to every change (insert, update, delete) on the table.
+    // Whenever anything changes — from this page, another window, or the
+    // Supabase dashboard — reload the list. Simple and always correct.
+    // ---------------------------------------------------------------
+    const liveEl = document.getElementById('live');
+
+    db.channel('deliveries-changes')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'deliveries' }, () => {
+        loadDeliveries();
+      })
+      .subscribe((status) => {
+        if (status === 'SUBSCRIBED') {
+          liveEl.textContent = '● Live';
+          liveEl.className = 'live on';
+        } else {
+          liveEl.textContent = 'Live sync: ' + status.toLowerCase();
+          liveEl.className = 'live';
+        }
+      });
+
+    // First load when the page opens
+    loadDeliveries();
+  </script>
+</body>
+</html>
