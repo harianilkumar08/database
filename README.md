@@ -15,4 +15,5 @@ What I would add next: Sign in so not everyone can edit
 
 Stretch: <img width="461" height="108" alt="image" src="https://github.com/user-attachments/assets/17b39ec6-6622-4b95-a3f6-62965cc9cf1d" />
 
+<img width="463" height="109" alt="image" src="https://github.com/user-attachments/assets/d0064908-8199-4ddf-b2c6-7898e4d2c58a" />
 
